@@ -39,8 +39,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -MediaPaths "E:\M
 
 ### iPhone / iPad
 
-1. 打开 VLC，点底部的 **网络**。
-2. 点 **连接到服务器**，协议选 **SMB**。
+1. 打开 VLC，点底部的 **浏览**（较新的版本叫“浏览”，旧版本叫“网络”）。
+2. 点右上角的 **连接到服务器**（或“+”），协议选 **SMB**。
 3. 服务器填 `192.168.0.109`，用户名填 `media`，密码填你设置的密码。工作组留空。
 4. 点 **连接**，就能看到 `Media` 和 `Downloads` 两个文件夹，点进去直接播放。
 5. 点右上角的收藏，下次就不用再输入了。
