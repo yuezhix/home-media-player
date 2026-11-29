@@ -1,4 +1,4 @@
-# 检查 Jellyfin 服务状态，并列出其他设备可用的访问地址
+﻿# 检查 Jellyfin 服务状态，并列出其他设备可用的访问地址
 $svc = Get-Service -Name "JellyfinServer" -ErrorAction SilentlyContinue
 if ($svc) { Write-Host "服务状态：$($svc.Status)" } else { Write-Host "未找到 Jellyfin 服务（可能是以托盘程序方式安装）" }
 try {
