@@ -167,6 +167,21 @@ foreach ($path in $MediaPaths) {
 }
 if ($found.Count -eq 0) { throw "指定的媒体文件夹都不存在：$($MediaPaths -join '、')" }
 $MediaPaths = $found
+
+# Jellyfin 服务默认以 NetworkService 账号运行，读不到其他用户个人目录（例如 Downloads），这里给它加只读权限
+$svcInfo = Get-CimInstance Win32_Service -Filter "Name='JellyfinServer'" -ErrorAction SilentlyContinue
+if ($svcInfo -and $svcInfo.StartName -and $svcInfo.StartName -notmatch 'LocalSystem') {
+    $account = switch -Regex ($svcInfo.StartName) {
+        'NetworkService' { '*S-1-5-20' }
+        'LocalService'   { '*S-1-5-19' }
+        default          { $svcInfo.StartName }
+    }
+    foreach ($path in $MediaPaths) {
+        icacls $path /grant "${account}:(OI)(CI)RX" /C /Q | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Ok "已允许 Jellyfin（$($svcInfo.StartName)）只读访问 $path" }
+        else { Write-Warn2 "给 $path 加读取权限失败（icacls 退出码 $LASTEXITCODE）。" }
+    }
+}
 $Libraries = @(
     @{ Name = "视频"; Type = "movies"; Paths = $MediaPaths },
     @{ Name = "音乐"; Type = "music";  Paths = $MediaPaths }
@@ -273,7 +288,6 @@ foreach ($lib in $Libraries) {
     }
 }
 if ($failed.Count -gt 0) {
-    $svcInfo = Get-CimInstance Win32_Service -Filter "Name='JellyfinServer'" -ErrorAction SilentlyContinue
     if ($svcInfo) { Write-Warn2 "Jellyfin 服务的运行账号：$($svcInfo.StartName)" }
     else { Write-Warn2 "Jellyfin 不是以服务方式运行，运行账号是当前登录用户。" }
     throw "这些媒体库没有加成功：$($failed -join '、')。请把上面黄色的提示截图发给我。"
