@@ -14,13 +14,13 @@
 
 1. 在 GitHub 页面点 **Code > Download ZIP**，下载后解压到任意位置。
 2. 双击 `install.bat`，在弹出的窗口里允许管理员权限。
-3. 按提示设置管理员密码。脚本会自动完成：安装 Jellyfin、在 `D:\Media` 下建好“电影”“剧集”“音乐”文件夹、放行防火墙、关闭插电时的自动睡眠、设置中文界面、添加三个媒体库。
+3. 按提示设置管理员密码。脚本会自动完成：安装 Jellyfin、放行防火墙、关闭插电时的自动睡眠、设置中文界面，并添加“视频”和“音乐”两个媒体库，读取 `E:\Media` 和 `C:\Users\kioskUser0\Downloads` 这两个文件夹。视频库只收视频，音乐库只收音频，所以两种文件混放在一起也没关系。
 4. 最后窗口会显示一个地址（例如 `http://192.168.1.20:8096`），在其他设备的 App 里填这个地址登录即可，然后直接看下面的“第 4 步：各设备连接”。
 
-想把媒体放在别的位置，可以在 PowerShell 里运行：
+想读取别的文件夹，可以在 PowerShell 里运行（多个文件夹用逗号隔开）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -MediaRoot "E:\我的媒体" -AdminUser "我的名字"
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -MediaPaths "E:\Media","F:\电影" -AdminUser "我的名字"
 ```
 
 不想关闭自动睡眠就加上 `-KeepSleep`。脚本可以重复运行，已经完成的步骤会自动跳过。

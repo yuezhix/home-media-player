@@ -5,11 +5,12 @@
 .DESCRIPTION
   依次完成：
     1. 安装 Jellyfin 服务端（优先用 winget，失败时从 GitHub 下载官方安装包）
-    2. 创建媒体文件夹（电影、剧集、音乐）
+    2. 检查要读取的媒体文件夹（默认 E:\Media 和 C:\Users\kioskUser0\Downloads）
     3. 放行局域网防火墙端口（8096 TCP、7359 UDP，仅限专用网络和本地子网）
     4. 关闭插电时的自动睡眠
     5. 完成初始向导：中文界面、管理员账号、关闭外网访问和 UPnP
-    6. 添加电影、剧集、音乐三个媒体库
+    6. 添加“视频”和“音乐”两个媒体库，都指向上面的文件夹：
+       视频库只收视频文件，音乐库只收音频文件，所以两种文件混放也没关系
     7. 显示其他设备该填写的地址
 
   脚本可以重复运行：已经完成的步骤会自动跳过。
@@ -17,12 +18,13 @@
 .EXAMPLE
   右键“以管理员身份运行 PowerShell”，然后执行：
     Set-ExecutionPolicy -Scope Process Bypass -Force
-    .\scripts\install.ps1 -MediaRoot "D:\Media"
+    .\scripts\install.ps1
+    .\scripts\install.ps1 -MediaPaths "E:\Media","F:\电影"
 #>
 [CmdletBinding()]
 param(
-    # 媒体根目录，下面会建“电影”“剧集”“音乐”三个子文件夹
-    [string]$MediaRoot = "D:\Media",
+    # 要读取的媒体文件夹，可以填多个
+    [string[]]$MediaPaths = @("E:\Media", "C:\Users\kioskUser0\Downloads"),
     # 管理员用户名
     [string]$AdminUser = "admin",
     # 保留插电时的自动睡眠（默认会关闭，否则其他设备会连不上）
@@ -47,7 +49,7 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 if (-not $isAdmin) {
     Write-Host "需要管理员权限，正在请求提升……"
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
-                 "-MediaRoot", "`"$MediaRoot`"", "-AdminUser", "`"$AdminUser`"")
+                 "-MediaPaths", "`"$($MediaPaths -join ';')`"", "-AdminUser", "`"$AdminUser`"")
     if ($KeepSleep) { $argList += "-KeepSleep" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
     exit
@@ -136,18 +138,20 @@ if ($installed) {
 Start-JellyfinIfStopped
 
 # ---------- 2. 媒体文件夹 ----------
-Write-Step "准备媒体文件夹：$MediaRoot"
-$Libraries = @(
-    @{ Name = "电影"; Type = "movies";  Path = Join-Path $MediaRoot "电影" },
-    @{ Name = "剧集"; Type = "tvshows"; Path = Join-Path $MediaRoot "剧集" },
-    @{ Name = "音乐"; Type = "music";   Path = Join-Path $MediaRoot "音乐" }
-)
-foreach ($lib in $Libraries) {
-    if (-not (Test-Path $lib.Path)) { New-Item -ItemType Directory -Path $lib.Path -Force | Out-Null; Write-Ok "已创建 $($lib.Path)" }
-    else { Write-Ok "已存在 $($lib.Path)" }
+Write-Step "检查媒体文件夹"
+# 提升权限重启时，多个路径会用分号连成一个参数，这里拆开
+$MediaPaths = @($MediaPaths | ForEach-Object { $_ -split ';' } | ForEach-Object { $_.Trim().TrimEnd('\') } | Where-Object { $_ })
+$found = @()
+foreach ($path in $MediaPaths) {
+    if (Test-Path -LiteralPath $path -PathType Container) { $found += $path; Write-Ok "将读取 $path" }
+    else { Write-Warn2 "找不到 $path ，跳过这个文件夹。" }
 }
-# 服务以 LocalSystem 运行一般能读；若你改用其他账号运行服务，这里给 Users 组加只读权限
-icacls $MediaRoot /grant "*S-1-5-32-545:(OI)(CI)RX" /C /Q | Out-Null
+if ($found.Count -eq 0) { throw "指定的媒体文件夹都不存在：$($MediaPaths -join '、')" }
+$MediaPaths = $found
+$Libraries = @(
+    @{ Name = "视频"; Type = "movies"; Paths = $MediaPaths },
+    @{ Name = "音乐"; Type = "music";  Paths = $MediaPaths }
+)
 
 # ---------- 3. 防火墙 ----------
 Write-Step "放行局域网防火墙端口"
@@ -218,23 +222,34 @@ Write-Ok "登录成功。"
 Write-Step "添加媒体库"
 $existing = Invoke-Jf GET "/Library/VirtualFolders" -Token $token
 foreach ($lib in $Libraries) {
-    $hit = $existing | Where-Object { $_.Name -eq $lib.Name -or ($_.Locations -contains $lib.Path) }
-    if ($hit) { Write-Ok "媒体库“$($lib.Name)”已存在，跳过。"; continue }
+    $hit = $existing | Where-Object { $_.Name -eq $lib.Name } | Select-Object -First 1
+    if ($hit) {
+        # 媒体库已存在：只补上还没加进去的文件夹
+        foreach ($path in $lib.Paths) {
+            if ($hit.Locations -contains $path) { continue }
+            Invoke-Jf POST "/Library/VirtualFolders/Paths?refreshLibrary=true" @{
+                Name = $lib.Name; PathInfo = @{ Path = $path }
+            } -Token $token | Out-Null
+            Write-Ok "已把 $path 加入“$($lib.Name)”"
+        }
+        Write-Ok "媒体库“$($lib.Name)”已就绪。"
+        continue
+    }
     $q = "?name=$([uri]::EscapeDataString($lib.Name))&collectionType=$($lib.Type)&refreshLibrary=true"
     Invoke-Jf POST "/Library/VirtualFolders$q" @{
         LibraryOptions = @{
-            PathInfos = @(@{ Path = $lib.Path })
+            PathInfos = @($lib.Paths | ForEach-Object { @{ Path = $_ } })
             PreferredMetadataLanguage = "zh"
             MetadataCountryCode = "CN"
             EnableRealtimeMonitor = $true
         }
     } -Token $token | Out-Null
-    Write-Ok "已添加“$($lib.Name)” → $($lib.Path)"
+    Write-Ok "已添加“$($lib.Name)” → $($lib.Paths -join '、')"
 }
 
 # ---------- 7. 结果 ----------
 Write-Step "全部完成"
-Write-Host "    把视频和音乐放进 $MediaRoot 下对应的文件夹，Jellyfin 会自动扫描。"
+Write-Host "    Jellyfin 正在扫描 $($MediaPaths -join '、')，之后放进去的新文件也会自动出现。"
 Write-Host "    在 iPhone、iPad、Mac 或其他 Windows 电脑上，填写下面任一地址，用 $AdminUser 登录："
 Get-NetIPAddress -AddressFamily IPv4 |
     Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)' } |
