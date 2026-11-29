@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-  一键配置：把媒体文件夹设成家庭局域网只读共享，各设备用 VLC 浏览播放。
+  一键配置：把媒体文件夹设成家庭局域网共享（默认可读可写），各设备用 VLC 浏览播放。
 
 .DESCRIPTION
   1. 关闭插电时的自动睡眠（电脑睡着后其他设备会连不上）
   2. 如果装过 Jellyfin，卸载它并关闭它的端口（scripts\uninstall-jellyfin.ps1）
-  3. 创建只读共享（scripts\share.ps1）
+  3. 创建共享（scripts\share.ps1）
 
 .EXAMPLE
     .\scripts\install.ps1
@@ -15,7 +15,8 @@
 param(
     [string[]]$MediaPaths = @("E:\Media", "C:\Users\kioskUser0\Downloads"),
     [string]$ShareUser = "media",
-    [switch]$KeepSleep
+    [switch]$KeepSleep,
+    [switch]$ReadOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,6 +29,7 @@ if (-not $isAdmin) {
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
                  "-MediaPaths", "`"$($MediaPaths -join ';')`"", "-ShareUser", "`"$ShareUser`"")
     if ($KeepSleep) { $argList += "-KeepSleep" }
+    if ($ReadOnly) { $argList += "-ReadOnly" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
     exit
 }
@@ -52,7 +54,7 @@ if ($KeepSleep) {
 & "$PSScriptRoot\uninstall-jellyfin.ps1" -MediaPaths $MediaPaths -NoPause
 if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "卸载 Jellyfin 这一步没有完成。" }
 
-& "$PSScriptRoot\share.ps1" -MediaPaths $MediaPaths -ShareUser $ShareUser -NoPause
+& "$PSScriptRoot\share.ps1" -MediaPaths $MediaPaths -ShareUser $ShareUser -ReadOnly:$ReadOnly -NoPause
 if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "创建共享这一步没有完成。" }
 
 Read-Host "`n全部完成，按回车键退出"

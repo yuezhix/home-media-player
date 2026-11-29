@@ -1,16 +1,16 @@
 ﻿<#
 .SYNOPSIS
-  把媒体文件夹设成家庭局域网内的只读共享（SMB），让各设备用 VLC 像文件夹一样浏览播放。
+  把媒体文件夹设成家庭局域网内的共享（SMB），让各设备用 VLC 像文件夹一样浏览播放。
 
 .DESCRIPTION
   依次完成：
-    1. 创建专用的只读账号（默认 media），不会出现在登录界面
-    2. 给媒体文件夹加该账号的只读权限
-    3. 创建只读共享（共享名默认用文件夹名，例如 Media、Downloads）
+    1. 创建专用账号（默认 media），不会出现在登录界面
+    2. 给媒体文件夹加该账号的读写权限（加 -ReadOnly 则只读）
+    3. 创建共享（共享名默认用文件夹名，例如 Media、Downloads）
     4. 只在专用网络（家里的局域网）上放行文件共享，并且只允许本地子网访问
     5. 显示 VLC 里要填写的地址和账号
 
-  只读：通过共享只能看和播放，不能修改、删除或上传文件。
+  默认可读可写：各设备可以播放、上传、重命名和删除文件。加 -ReadOnly 则只能看和播放。
   脚本可以重复运行。
 
 .EXAMPLE
@@ -22,6 +22,8 @@ param(
     [string[]]$MediaPaths = @("E:\Media", "C:\Users\kioskUser0\Downloads"),
     # 各设备登录共享时使用的账号
     [string]$ShareUser = "media",
+    # 只读共享（默认可读可写）
+    [switch]$ReadOnly,
     # 被一键安装脚本调用时不在结尾暂停
     [switch]$NoPause
 )
@@ -39,6 +41,7 @@ if (-not $isAdmin) {
     Write-Host "需要管理员权限，正在请求提升……"
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
                  "-MediaPaths", "`"$($MediaPaths -join ';')`"", "-ShareUser", "`"$ShareUser`"")
+    if ($ReadOnly) { $argList += "-ReadOnly" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
     exit
 }
@@ -61,7 +64,7 @@ foreach ($p in $MediaPaths) {
 if ($folders.Count -eq 0) { throw "没有可以共享的文件夹。" }
 
 # ---------- 专用账号 ----------
-Write-Step "准备只读账号 $ShareUser"
+Write-Step "准备共享账号 $ShareUser"
 $user = Get-LocalUser -Name $ShareUser -ErrorAction SilentlyContinue
 $askPassword = $true
 if ($user) {
@@ -79,8 +82,8 @@ if ($askPassword) {
         Set-LocalUser -Name $ShareUser -Password $s1 -PasswordNeverExpires $true
         Write-Ok "已更新密码。"
     } else {
-        New-LocalUser -Name $ShareUser -Password $s1 -FullName "媒体共享（只读）" `
-            -Description "家庭局域网媒体共享专用，只读" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
+        New-LocalUser -Name $ShareUser -Password $s1 -FullName "媒体共享" `
+            -Description "家庭局域网媒体共享专用" -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
         Write-Ok "已创建账号 $ShareUser。"
     }
 }
@@ -92,14 +95,16 @@ New-ItemProperty -Path $hideKey -Name $ShareUser -Value 0 -PropertyType DWord -F
 Write-Ok "该账号不会出现在登录界面。"
 
 # ---------- 文件夹权限 ----------
-Write-Step "给 $ShareUser 加只读权限"
+if ($ReadOnly) { $ntfsRight = "RX"; $smbRight = "Read"; $modeText = "只读" }
+else { $ntfsRight = "M"; $smbRight = "Change"; $modeText = "可读可写" }
+Write-Step "给 $ShareUser 加$modeText权限"
 foreach ($p in $folders) {
-    icacls $p /grant "${env:COMPUTERNAME}\${ShareUser}:(OI)(CI)RX" /C /Q | Out-Null
-    if ($LASTEXITCODE -eq 0) { Write-Ok "只读：$p" } else { Write-Warn2 "给 $p 加权限失败（icacls 退出码 $LASTEXITCODE）。" }
+    icacls $p /grant:r "${env:COMPUTERNAME}\${ShareUser}:(OI)(CI)$ntfsRight" /C /Q | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Ok "$modeText：$p" } else { Write-Warn2 "给 $p 加权限失败（icacls 退出码 $LASTEXITCODE）。" }
 }
 
 # ---------- 共享 ----------
-Write-Step "创建只读共享"
+Write-Step "创建$modeText共享"
 Set-Service -Name LanmanServer -StartupType Automatic
 Start-Service -Name LanmanServer
 $shares = @()
@@ -108,15 +113,17 @@ foreach ($p in $folders) {
     $existing = Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Path.TrimEnd('\') -eq $p -and -not $_.Special }
     if ($existing) {
         $name = $existing[0].Name
-        Grant-SmbShareAccess -Name $name -AccountName "${env:COMPUTERNAME}\$ShareUser" -AccessRight Read -Force | Out-Null
+        Grant-SmbShareAccess -Name $name -AccountName "${env:COMPUTERNAME}\$ShareUser" -AccessRight $smbRight -Force | Out-Null
         Write-Ok "已存在共享 $name → $p"
     } else {
         $base = (Split-Path $p -Leaf) -replace '[\\/:*?"<>|\[\]+=;,]', ''
         if (-not $base) { $base = "Media" }
         $name = $base; $i = 2
         while ($used.ContainsKey($name) -or (Get-SmbShare -Name $name -ErrorAction SilentlyContinue)) { $name = "$base$i"; $i++ }
-        New-SmbShare -Name $name -Path $p -ReadAccess "${env:COMPUTERNAME}\$ShareUser" `
-            -Description "家庭媒体（只读）" -FolderEnumerationMode AccessBased | Out-Null
+        $shareArgs = @{ Name = $name; Path = $p; Description = "家庭媒体（$modeText）"; FolderEnumerationMode = "AccessBased" }
+        if ($ReadOnly) { $shareArgs["ReadAccess"] = "${env:COMPUTERNAME}\$ShareUser" }
+        else { $shareArgs["ChangeAccess"] = "${env:COMPUTERNAME}\$ShareUser" }
+        New-SmbShare @shareArgs | Out-Null
         Write-Ok "已创建共享 $name → $p"
     }
     $used[$name] = $true
