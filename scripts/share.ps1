@@ -97,14 +97,14 @@ Write-Ok "该账号不会出现在登录界面。"
 # ---------- 文件夹权限 ----------
 if ($ReadOnly) { $ntfsRight = "RX"; $smbRight = "Read"; $modeText = "只读" }
 else { $ntfsRight = "M"; $smbRight = "Change"; $modeText = "可读可写" }
-Write-Step "给 $ShareUser 加$modeText权限"
+Write-Step "给 $ShareUser 加${modeText}权限"
 foreach ($p in $folders) {
     icacls $p /grant:r "${env:COMPUTERNAME}\${ShareUser}:(OI)(CI)$ntfsRight" /C /Q | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Ok "$modeText：$p" } else { Write-Warn2 "给 $p 加权限失败（icacls 退出码 $LASTEXITCODE）。" }
 }
 
 # ---------- 共享 ----------
-Write-Step "创建$modeText共享"
+Write-Step "创建${modeText}共享"
 Set-Service -Name LanmanServer -StartupType Automatic
 Start-Service -Name LanmanServer
 $shares = @()
@@ -151,9 +151,9 @@ foreach ($n in $publicNets) {
 
 # ---------- 结果 ----------
 Write-Step "共享已就绪"
-$ips = Get-NetIPAddress -AddressFamily IPv4 |
+$ips = @(Get-NetIPAddress -AddressFamily IPv4 |
     Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)' } |
-    Select-Object -ExpandProperty IPAddress
+    Select-Object -ExpandProperty IPAddress)
 Write-Host "    在 VLC 里连接时填写："
 foreach ($ip in $ips) { Write-Host "      服务器：$ip" -ForegroundColor Green }
 Write-Host "      用户名：$ShareUser" -ForegroundColor Green
