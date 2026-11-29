@@ -1,0 +1,243 @@
+﻿<#
+.SYNOPSIS
+  一键安装并配置 Jellyfin 家庭媒体服务器（Windows）。
+
+.DESCRIPTION
+  依次完成：
+    1. 安装 Jellyfin 服务端（优先用 winget，失败时从 GitHub 下载官方安装包）
+    2. 创建媒体文件夹（电影、剧集、音乐）
+    3. 放行局域网防火墙端口（8096 TCP、7359 UDP，仅限专用网络和本地子网）
+    4. 关闭插电时的自动睡眠
+    5. 完成初始向导：中文界面、管理员账号、关闭外网访问和 UPnP
+    6. 添加电影、剧集、音乐三个媒体库
+    7. 显示其他设备该填写的地址
+
+  脚本可以重复运行：已经完成的步骤会自动跳过。
+
+.EXAMPLE
+  右键“以管理员身份运行 PowerShell”，然后执行：
+    Set-ExecutionPolicy -Scope Process Bypass -Force
+    .\scripts\install.ps1 -MediaRoot "D:\Media"
+#>
+[CmdletBinding()]
+param(
+    # 媒体根目录，下面会建“电影”“剧集”“音乐”三个子文件夹
+    [string]$MediaRoot = "D:\Media",
+    # 管理员用户名
+    [string]$AdminUser = "admin",
+    # 保留插电时的自动睡眠（默认会关闭，否则其他设备会连不上）
+    [switch]$KeepSleep
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$BaseUrl = "http://localhost:8096"
+$ClientAuth = 'MediaBrowser Client="home-media-player", Device="install-script", DeviceId="home-media-player-install", Version="1.0"'
+
+function Write-Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
+function Write-Ok($text)   { Write-Host "    $text" -ForegroundColor Green }
+function Write-Warn2($text){ Write-Host "    $text" -ForegroundColor Yellow }
+
+# ---------- 0. 确保以管理员身份运行 ----------
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host "需要管理员权限，正在请求提升……"
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"",
+                 "-MediaRoot", "`"$MediaRoot`"", "-AdminUser", "`"$AdminUser`"")
+    if ($KeepSleep) { $argList += "-KeepSleep" }
+    Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
+    exit
+}
+
+# 出错时停住窗口，方便看清原因
+trap {
+    Write-Host "`n出错了：$_" -ForegroundColor Red
+    Write-Host "可以把上面的内容截图发给我。修好问题后重新运行本脚本即可，已完成的步骤会跳过。"
+    Read-Host "按回车键退出"
+    exit 1
+}
+
+# 以 UTF-8 发送 JSON（Windows PowerShell 5.1 默认编码会弄乱中文）
+function Invoke-Jf {
+    param([string]$Method, [string]$Path, $Body = $null, [string]$Token = $null)
+    $headers = @{ "Authorization" = $ClientAuth }
+    if ($Token) { $headers["Authorization"] = "$ClientAuth, Token=`"$Token`"" }
+    $params = @{ Method = $Method; Uri = "$BaseUrl$Path"; Headers = $headers; UseBasicParsing = $true }
+    if ($null -ne $Body) {
+        $json = $Body | ConvertTo-Json -Depth 10 -Compress
+        $params["Body"] = [Text.Encoding]::UTF8.GetBytes($json)
+        $params["ContentType"] = "application/json; charset=utf-8"
+    }
+    Invoke-RestMethod @params
+}
+
+function Wait-Jellyfin([int]$Seconds = 180) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        try { return Invoke-Jf GET "/System/Info/Public" } catch { Start-Sleep -Seconds 3 }
+    }
+    throw "等待 $Seconds 秒后仍无法访问 $BaseUrl ，请检查 Jellyfin 是否已启动。"
+}
+
+function Test-JellyfinUp {
+    try { Invoke-Jf GET "/System/Info/Public" | Out-Null; return $true } catch { return $false }
+}
+
+function Start-JellyfinIfStopped {
+    $svc = Get-Service -Name "JellyfinServer" -ErrorAction SilentlyContinue
+    if ($svc) {
+        if ($svc.Status -ne "Running") { Start-Service JellyfinServer }
+        Set-Service JellyfinServer -StartupType Automatic
+        return
+    }
+    # 非服务方式安装时，启动托盘程序
+    $tray = @(
+        "$env:ProgramFiles\Jellyfin\Server\jellyfin-windows-tray\Jellyfin.Windows.Tray.exe",
+        "$env:ProgramFiles\Jellyfin\Server\Jellyfin.Windows.Tray.exe",
+        "$env:ProgramFiles\Jellyfin\Server\jellyfin.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($tray -and -not (Get-Process | Where-Object { $_.Path -eq $tray })) {
+        Start-Process $tray
+    }
+}
+
+# ---------- 1. 安装 Jellyfin ----------
+Write-Step "安装 Jellyfin 服务端"
+$installed = (Get-Service -Name "JellyfinServer" -ErrorAction SilentlyContinue) -or
+             (Test-Path "$env:ProgramFiles\Jellyfin\Server") -or (Test-JellyfinUp)
+if ($installed) {
+    Write-Ok "已经安装，跳过。"
+} else {
+    $done = $false
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Host "    使用 winget 安装……"
+        winget install --id Jellyfin.Server --exact --silent --accept-package-agreements --accept-source-agreements
+        if ($LASTEXITCODE -eq 0) { $done = $true }
+        else { Write-Warn2 "winget 安装失败（退出码 $LASTEXITCODE），改为从 GitHub 下载。" }
+    }
+    if (-not $done) {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/jellyfin/jellyfin-server-windows/releases/latest" `
+                                 -Headers @{ "User-Agent" = "home-media-player" } -UseBasicParsing
+        $asset = $rel.assets | Where-Object { $_.name -match 'x64.*\.exe$|amd64.*\.exe$' } | Select-Object -First 1
+        if (-not $asset) { throw "没有在 $($rel.html_url) 找到 x64 安装包，请手动下载安装后重新运行本脚本。" }
+        $exe = Join-Path $env:TEMP $asset.name
+        Write-Host "    下载 $($asset.name) ……"
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $exe -UseBasicParsing
+        Write-Host "    静默安装……"
+        $p = Start-Process -FilePath $exe -ArgumentList "/S" -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "安装程序退出码 $($p.ExitCode)。" }
+    }
+    Write-Ok "安装完成。"
+}
+Start-JellyfinIfStopped
+
+# ---------- 2. 媒体文件夹 ----------
+Write-Step "准备媒体文件夹：$MediaRoot"
+$Libraries = @(
+    @{ Name = "电影"; Type = "movies";  Path = Join-Path $MediaRoot "电影" },
+    @{ Name = "剧集"; Type = "tvshows"; Path = Join-Path $MediaRoot "剧集" },
+    @{ Name = "音乐"; Type = "music";   Path = Join-Path $MediaRoot "音乐" }
+)
+foreach ($lib in $Libraries) {
+    if (-not (Test-Path $lib.Path)) { New-Item -ItemType Directory -Path $lib.Path -Force | Out-Null; Write-Ok "已创建 $($lib.Path)" }
+    else { Write-Ok "已存在 $($lib.Path)" }
+}
+# 服务以 LocalSystem 运行一般能读；若你改用其他账号运行服务，这里给 Users 组加只读权限
+icacls $MediaRoot /grant "*S-1-5-32-545:(OI)(CI)RX" /C /Q | Out-Null
+
+# ---------- 3. 防火墙 ----------
+Write-Step "放行局域网防火墙端口"
+$rules = @(
+    @{ Name = "Jellyfin LAN 8096"; Proto = "TCP"; Port = 8096 },
+    @{ Name = "Jellyfin LAN Discovery 7359"; Proto = "UDP"; Port = 7359 }
+)
+foreach ($r in $rules) {
+    if (-not (Get-NetFirewallRule -DisplayName $r.Name -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -DisplayName $r.Name -Direction Inbound -Protocol $r.Proto -LocalPort $r.Port `
+            -Profile Private -RemoteAddress LocalSubnet -Action Allow | Out-Null
+        Write-Ok "已添加规则 $($r.Name)"
+    } else { Write-Ok "规则已存在 $($r.Name)" }
+}
+$publicNets = Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq "Public" }
+foreach ($n in $publicNets) {
+    Write-Warn2 "当前网络“$($n.Name)”是公用网络，防火墙规则只对专用网络生效。"
+    $ans = Read-Host "    如果这是你家里的网络，要把它改成专用网络吗？(Y/N)"
+    if ($ans -match '^[Yy]') {
+        Set-NetConnectionProfile -InterfaceIndex $n.InterfaceIndex -NetworkCategory Private
+        Write-Ok "已改为专用网络。"
+    }
+}
+
+# ---------- 4. 睡眠设置 ----------
+Write-Step "电源设置"
+if ($KeepSleep) {
+    Write-Warn2 "按你的要求保留自动睡眠。电脑睡着后其他设备会连不上。"
+} else {
+    powercfg /change standby-timeout-ac 0 | Out-Null
+    Write-Ok "已关闭插电时的自动睡眠（屏幕仍会照常关闭）。"
+}
+
+# ---------- 5. 初始向导 ----------
+Write-Step "等待 Jellyfin 启动"
+$info = Wait-Jellyfin
+Write-Ok "Jellyfin $($info.Version) 已启动。"
+
+if (-not $info.StartupWizardCompleted) {
+    Write-Step "完成初始设置"
+    $sec1 = Read-Host "    为管理员 $AdminUser 设置密码" -AsSecureString
+    $sec2 = Read-Host "    再输入一次" -AsSecureString
+    $p1 = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec1))
+    $p2 = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec2))
+    if ($p1 -ne $p2) { throw "两次密码不一致，请重新运行脚本。" }
+    if ($p1.Length -lt 4) { throw "密码太短，请至少 4 位。" }
+    $AdminPassword = $p1
+
+    Invoke-Jf POST "/Startup/Configuration" @{
+        UICulture = "zh-CN"; MetadataCountryCode = "CN"; PreferredMetadataLanguage = "zh"
+    } | Out-Null
+    Invoke-Jf GET "/Startup/User" | Out-Null   # 服务端需要先读取一次首个用户
+    Invoke-Jf POST "/Startup/User" @{ Name = $AdminUser; Password = $AdminPassword } | Out-Null
+    Invoke-Jf POST "/Startup/RemoteAccess" @{ EnableRemoteAccess = $false; EnableAutomaticPortMapping = $false } | Out-Null
+    Invoke-Jf POST "/Startup/Complete" | Out-Null
+    Write-Ok "已创建管理员 $AdminUser，界面语言为中文，已关闭外网访问。"
+} else {
+    Write-Step "初始设置已完成过，登录以继续"
+    $sec = Read-Host "    请输入 Jellyfin 用户 $AdminUser 的密码" -AsSecureString
+    $AdminPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+}
+
+$auth = Invoke-Jf POST "/Users/AuthenticateByName" @{ Username = $AdminUser; Pw = $AdminPassword }
+$token = $auth.AccessToken
+Write-Ok "登录成功。"
+
+# ---------- 6. 媒体库 ----------
+Write-Step "添加媒体库"
+$existing = Invoke-Jf GET "/Library/VirtualFolders" -Token $token
+foreach ($lib in $Libraries) {
+    $hit = $existing | Where-Object { $_.Name -eq $lib.Name -or ($_.Locations -contains $lib.Path) }
+    if ($hit) { Write-Ok "媒体库“$($lib.Name)”已存在，跳过。"; continue }
+    $q = "?name=$([uri]::EscapeDataString($lib.Name))&collectionType=$($lib.Type)&refreshLibrary=true"
+    Invoke-Jf POST "/Library/VirtualFolders$q" @{
+        LibraryOptions = @{
+            PathInfos = @(@{ Path = $lib.Path })
+            PreferredMetadataLanguage = "zh"
+            MetadataCountryCode = "CN"
+            EnableRealtimeMonitor = $true
+        }
+    } -Token $token | Out-Null
+    Write-Ok "已添加“$($lib.Name)” → $($lib.Path)"
+}
+
+# ---------- 7. 结果 ----------
+Write-Step "全部完成"
+Write-Host "    把视频和音乐放进 $MediaRoot 下对应的文件夹，Jellyfin 会自动扫描。"
+Write-Host "    在 iPhone、iPad、Mac 或其他 Windows 电脑上，填写下面任一地址，用 $AdminUser 登录："
+Get-NetIPAddress -AddressFamily IPv4 |
+    Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)' } |
+    ForEach-Object { Write-Host "      http://$($_.IPAddress):8096" -ForegroundColor Green }
+Write-Host "    建议在路由器里给这台电脑设置固定 IP，地址就不会变。"
+Read-Host "`n按回车键退出"
