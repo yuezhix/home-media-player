@@ -9,14 +9,14 @@
     3. 放行局域网防火墙端口（8096 TCP、7359 UDP，仅限专用网络和本地子网）
     4. 关闭插电时的自动睡眠
     5. 完成初始向导：中文界面、管理员账号、关闭外网访问和 UPnP
-    6. 添加“视频”和“音乐”两个媒体库，都指向上面的文件夹：
+    6. 添加「视频」和「音乐」两个媒体库，都指向上面的文件夹：
        视频库只收视频文件，音乐库只收音频文件，所以两种文件混放也没关系
     7. 显示其他设备该填写的地址
 
   脚本可以重复运行：已经完成的步骤会自动跳过。
 
 .EXAMPLE
-  右键“以管理员身份运行 PowerShell”，然后执行：
+  右键「以管理员身份运行 PowerShell」，然后执行：
     Set-ExecutionPolicy -Scope Process Bypass -Force
     .\scripts\install.ps1
     .\scripts\install.ps1 -MediaPaths "E:\Media","F:\电影"
@@ -187,7 +187,7 @@ foreach ($r in $rules) {
 }
 $publicNets = Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq "Public" }
 foreach ($n in $publicNets) {
-    Write-Warn2 "当前网络“$($n.Name)”是公用网络，防火墙规则只对专用网络生效。"
+    Write-Warn2 "当前网络「$($n.Name)」是公用网络，防火墙规则只对专用网络生效。"
     $ans = Read-Host "    如果这是你家里的网络，要把它改成专用网络吗？(Y/N)"
     if ($ans -match '^[Yy]') {
         Set-NetConnectionProfile -InterfaceIndex $n.InterfaceIndex -NetworkCategory Private
@@ -254,7 +254,7 @@ foreach ($lib in $Libraries) {
                     EnableRealtimeMonitor = $true
                 }
             } -Token $token | Out-Null
-            Write-Ok "已添加“$($lib.Name)” → $($lib.Paths -join '、')"
+            Write-Ok "已添加「$($lib.Name)」 → $($lib.Paths -join '、')"
             continue
         }
         # 媒体库已存在：只补上还没加进去的文件夹
@@ -264,15 +264,18 @@ foreach ($lib in $Libraries) {
             Invoke-Jf POST "/Library/VirtualFolders/Paths?refreshLibrary=true" @{
                 Name = $lib.Name; PathInfo = @{ Path = $path }
             } -Token $token | Out-Null
-            Write-Ok "已把 $path 加入“$($lib.Name)”"
+            Write-Ok "已把 $path 加入「$($lib.Name)」"
         }
-        Write-Ok "媒体库“$($lib.Name)”已就绪：$((@($hit.Locations) + @($lib.Paths) | Select-Object -Unique) -join '、')"
+        Write-Ok "媒体库「$($lib.Name)」已就绪：$((@($hit.Locations) + @($lib.Paths) | Select-Object -Unique) -join '、')"
     } catch {
-        Write-Warn2 "媒体库“$($lib.Name)”没有加成功：$_"
+        Write-Warn2 "媒体库「$($lib.Name)」没有加成功：$_"
         $failed += $lib.Name
     }
 }
 if ($failed.Count -gt 0) {
+    $svcInfo = Get-CimInstance Win32_Service -Filter "Name='JellyfinServer'" -ErrorAction SilentlyContinue
+    if ($svcInfo) { Write-Warn2 "Jellyfin 服务的运行账号：$($svcInfo.StartName)" }
+    else { Write-Warn2 "Jellyfin 不是以服务方式运行，运行账号是当前登录用户。" }
     throw "这些媒体库没有加成功：$($failed -join '、')。请把上面黄色的提示截图发给我。"
 }
 
