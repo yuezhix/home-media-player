@@ -113,7 +113,20 @@ if (Test-Path $dataDir) {
     Write-Step "Jellyfin 数据"
     Write-Host "    $dataDir 里是 Jellyfin 的媒体库记录、账号和封面缓存，不包含你的视频和音乐。"
     $ans = Read-Host "    要一起删除吗？(Y/N)"
-    if ($ans -match '^[Yy]') { Remove-Item -LiteralPath $dataDir -Recurse -Force; Write-Ok "已删除。" }
+    if ($ans -match '^[Yy]') {
+        # 这些文件归 Jellyfin 服务账号所有，先由管理员接管所有权、加完全控制，再去掉只读属性
+        takeown /F $dataDir /A /R 2>&1 | Out-Null
+        icacls $dataDir /grant "*S-1-5-32-544:(OI)(CI)F" /T /C /Q 2>&1 | Out-Null
+        attrib -R -S -H "$dataDir\*" /S /D 2>&1 | Out-Null
+        try {
+            Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction Stop
+        } catch {
+            cmd /c "rd /s /q `"$dataDir`"" 2>&1 | Out-Null
+        }
+        if (Test-Path -LiteralPath $dataDir) {
+            Write-Warn2 "有部分文件没删掉，不影响使用。重启电脑后可以手动删除 $dataDir 。"
+        } else { Write-Ok "已删除。" }
+    }
     else { Write-Ok "已保留。" }
 }
 
