@@ -74,7 +74,26 @@ function Invoke-Jf {
         $params["Body"] = [Text.Encoding]::UTF8.GetBytes($json)
         $params["ContentType"] = "application/json; charset=utf-8"
     }
-    Invoke-RestMethod @params
+    try {
+        $resp = Invoke-WebRequest @params
+    } catch {
+        # 把服务器返回的具体原因带出来，方便排查
+        $detail = $_.ErrorDetails.Message
+        if (-not $detail -and $_.Exception.Response) {
+            try {
+                $reader = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream(), [Text.Encoding]::UTF8)
+                $detail = $reader.ReadToEnd()
+            } catch { }
+        }
+        throw "$Method $Path 失败：$($_.Exception.Message) $detail"
+    }
+    # Windows PowerShell 5.1 在服务器没声明编码时会把中文按 ISO-8859-1 解码，这里统一按 UTF-8 读
+    $ms = New-Object IO.MemoryStream
+    $resp.RawContentStream.Position = 0
+    $resp.RawContentStream.CopyTo($ms)
+    $text = [Text.Encoding]::UTF8.GetString($ms.ToArray())
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    try { return $text | ConvertFrom-Json } catch { return $text }
 }
 
 function Wait-Jellyfin([int]$Seconds = 180) {
@@ -221,30 +240,40 @@ Write-Ok "登录成功。"
 # ---------- 6. 媒体库 ----------
 Write-Step "添加媒体库"
 $existing = Invoke-Jf GET "/Library/VirtualFolders" -Token $token
+$failed = @()
 foreach ($lib in $Libraries) {
-    $hit = $existing | Where-Object { $_.Name -eq $lib.Name } | Select-Object -First 1
-    if ($hit) {
+    try {
+        $hit = @($existing) | Where-Object { $_.Name -eq $lib.Name } | Select-Object -First 1
+        if (-not $hit) {
+            $q = "?name=$([uri]::EscapeDataString($lib.Name))&collectionType=$($lib.Type)&refreshLibrary=true"
+            Invoke-Jf POST "/Library/VirtualFolders$q" @{
+                LibraryOptions = @{
+                    PathInfos = @($lib.Paths | ForEach-Object { @{ Path = $_ } })
+                    PreferredMetadataLanguage = "zh"
+                    MetadataCountryCode = "CN"
+                    EnableRealtimeMonitor = $true
+                }
+            } -Token $token | Out-Null
+            Write-Ok "已添加“$($lib.Name)” → $($lib.Paths -join '、')"
+            continue
+        }
         # 媒体库已存在：只补上还没加进去的文件夹
+        $locations = @($hit.Locations) | ForEach-Object { $_.TrimEnd('\') }
         foreach ($path in $lib.Paths) {
-            if ($hit.Locations -contains $path) { continue }
+            if ($locations -contains $path) { continue }
             Invoke-Jf POST "/Library/VirtualFolders/Paths?refreshLibrary=true" @{
                 Name = $lib.Name; PathInfo = @{ Path = $path }
             } -Token $token | Out-Null
             Write-Ok "已把 $path 加入“$($lib.Name)”"
         }
-        Write-Ok "媒体库“$($lib.Name)”已就绪。"
-        continue
+        Write-Ok "媒体库“$($lib.Name)”已就绪：$((@($hit.Locations) + @($lib.Paths) | Select-Object -Unique) -join '、')"
+    } catch {
+        Write-Warn2 "媒体库“$($lib.Name)”没有加成功：$_"
+        $failed += $lib.Name
     }
-    $q = "?name=$([uri]::EscapeDataString($lib.Name))&collectionType=$($lib.Type)&refreshLibrary=true"
-    Invoke-Jf POST "/Library/VirtualFolders$q" @{
-        LibraryOptions = @{
-            PathInfos = @($lib.Paths | ForEach-Object { @{ Path = $_ } })
-            PreferredMetadataLanguage = "zh"
-            MetadataCountryCode = "CN"
-            EnableRealtimeMonitor = $true
-        }
-    } -Token $token | Out-Null
-    Write-Ok "已添加“$($lib.Name)” → $($lib.Paths -join '、')"
+}
+if ($failed.Count -gt 0) {
+    throw "这些媒体库没有加成功：$($failed -join '、')。请把上面黄色的提示截图发给我。"
 }
 
 # ---------- 7. 结果 ----------
