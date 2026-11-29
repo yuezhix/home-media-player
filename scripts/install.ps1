@@ -255,6 +255,35 @@ Write-Ok "登录成功。"
 # ---------- 6. 媒体库 ----------
 Write-Step "添加媒体库"
 $existing = Invoke-Jf GET "/Library/VirtualFolders" -Token $token
+
+# 清理第一版脚本在 D:\Media 下建的旧媒体库（只删 Jellyfin 里的库记录，不删任何文件）
+$OldRoot = "D:\Media"
+function Test-UnderOldRoot([string]$p) { $p.TrimEnd('\') -eq $OldRoot -or $p.StartsWith("$OldRoot\", [StringComparison]::OrdinalIgnoreCase) }
+foreach ($vf in @($existing)) {
+    if (-not $vf -or -not $vf.Name) { continue }
+    $locs = @($vf.Locations)
+    $oldLocs = @($locs | Where-Object { Test-UnderOldRoot $_ })
+    if ($oldLocs.Count -eq 0) { continue }
+    try {
+        if ($oldLocs.Count -eq $locs.Count -and ($Libraries.Name -notcontains $vf.Name)) {
+            Invoke-Jf DELETE "/Library/VirtualFolders?name=$([uri]::EscapeDataString($vf.Name))&refreshLibrary=false" -Token $token | Out-Null
+            Write-Ok "已删除旧媒体库「$($vf.Name)」"
+        } else {
+            foreach ($loc in $oldLocs) {
+                Invoke-Jf DELETE "/Library/VirtualFolders/Paths?name=$([uri]::EscapeDataString($vf.Name))&path=$([uri]::EscapeDataString($loc))&refreshLibrary=false" -Token $token | Out-Null
+                Write-Ok "已从「$($vf.Name)」移除旧路径 $loc"
+            }
+        }
+    } catch { Write-Warn2 "清理旧媒体库「$($vf.Name)」失败：$_" }
+}
+# 删掉第一版脚本建的空文件夹（有文件就保留）
+foreach ($d in @("$OldRoot\电影", "$OldRoot\剧集", "$OldRoot\音乐", $OldRoot)) {
+    if ((Test-Path -LiteralPath $d -PathType Container) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) {
+        Remove-Item -LiteralPath $d -Force
+        Write-Ok "已删除空文件夹 $d"
+    }
+}
+$existing = Invoke-Jf GET "/Library/VirtualFolders" -Token $token
 $failed = @()
 foreach ($lib in $Libraries) {
     try {
