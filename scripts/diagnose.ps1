@@ -95,7 +95,43 @@ try {
 } catch { Say "最近两小时没有登录失败记录" }
 
 Section "最近的 SMB 连接"
-Get-SmbSession -ErrorAction SilentlyContinue | ForEach-Object { Say ("{0}  用户：{1}" -f $_.ClientComputerName, $_.ClientUserName) }
+Get-SmbSession -ErrorAction SilentlyContinue | ForEach-Object {
+    Say ("{0}  用户：{1}  协议：{2}  已打开文件：{3}  连接秒数：{4}" -f $_.ClientComputerName, $_.ClientUserName, $_.Dialect, $_.NumOpens, $_.SecondsExists)
+}
+Get-SmbOpenFile -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object {
+    Say ("    打开：{0}  用户：{1}" -f $_.Path, $_.ClientUserName)
+}
+
+Section "SMB 服务端最近 30 分钟的警告和错误"
+$since = (Get-Date).AddMinutes(-30)
+foreach ($log in "Microsoft-Windows-SMBServer/Operational", "Microsoft-Windows-SMBServer/Security", "Microsoft-Windows-SMBServer/Connectivity") {
+    try {
+        Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since; Level = 1, 2, 3 } -MaxEvents 8 -ErrorAction Stop | ForEach-Object {
+            $msg = ($_.Message -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 6) -join " | "
+            Say ("[{0}] {1} 事件 {2}：{3}" -f ($log -replace '.*/', ''), $_.TimeCreated.ToString("HH:mm:ss"), $_.Id, $msg)
+        }
+    } catch { Say "[$($log -replace '.*/', '')] 没有记录" }
+}
+
+Section "本机自测：用 media 账号访问自己的共享"
+Write-Host "    下面会让你输入 media 的密码，用来在这台电脑上模拟一次手机的连接。直接回车可跳过。" -ForegroundColor Yellow
+$sec = Read-Host "    media 的密码" -AsSecureString
+if ($sec.Length -gt 0) {
+    $cred = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$ShareUser", $sec)
+    $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)' } | Select-Object -First 1).IPAddress
+    foreach ($share in (Get-SmbShare | Where-Object { -not $_.Special }).Name) {
+        $root = "\\$ip\$share"
+        try {
+            New-PSDrive -Name "DiagTest" -PSProvider FileSystem -Root $root -Credential $cred -ErrorAction Stop | Out-Null
+            $n = @(Get-ChildItem "DiagTest:\" -ErrorAction Stop).Count
+            Say "$root ：能打开，看到 $n 个项目"
+        } catch {
+            Say "$root ：打开失败：$($_.Exception.Message)"
+        } finally {
+            Remove-PSDrive -Name "DiagTest" -ErrorAction SilentlyContinue
+        }
+    }
+} else { Say "跳过本机自测" }
 
 $file = Join-Path ([Environment]::GetFolderPath("Desktop")) "共享诊断.txt"
 $out | Out-File -FilePath $file -Encoding UTF8
